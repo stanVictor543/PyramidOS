@@ -105,6 +105,11 @@ def creare_fisier(file_name_full, content_bytes, marime):
     nume_parti = file_name_full.split(".")
     nume = nume_parti[0]
     ext = nume_parti[1] if len(nume_parti) > 1 else ""
+    # Trunchiere nume pentru a respecta formatul 
+    if len(nume) > 8 or len(ext) > 3:
+        nume = nume[:8]
+        ext = ext[:3]
+        print(f"WARNING: Numele sau exstensia sunt prea lungi! Va fi salvat ca '{nume}.{ext}' (format 8.3).")
 
     size = len(content_bytes)
     
@@ -114,6 +119,16 @@ def creare_fisier(file_name_full, content_bytes, marime):
         return False
         
     else:
+        with open("HDD.bin", "r+b") as hdd_file:
+            # Verificăm dacă există deja un fișier cu același nume în ROOT
+            for i in range(Max_Files):
+                offset = (Root_Start + i) * UA
+                hdd_file.seek(offset)
+                entry = hdd_file.read(UA)
+
+                if entry[0:8] == nume.encode("ascii").ljust(8)[:8] and entry[8:11] == ext.encode("ascii").ljust(3)[:3]:
+                    print(f"WARNING: Fisierul {file_name_full} exista deja!")
+                    return False
         # Calculăm de câte Unități de Alocare (UA) avem nevoie. Împărțire cu rotunjire în sus.
         ua_necesare = (size + UA - 1) // UA  
         if ua_necesare == 0:
@@ -149,6 +164,7 @@ def creare_fisier(file_name_full, content_bytes, marime):
             if not scriere_root(hdd_file, nume, ext, size, ua_chain[0]):
                 print("Nu exista spatiu in root pentru a adauga un nou fisier")
                 return False
+            return True #Succes
 
 def delete_file(file_name_full):
     """Șterge fișierul din ROOT și eliberează unitățile sale din FAT."""
@@ -201,8 +217,8 @@ def dir(cod_parametru):
     """Listează conținutul directorului ROOT. (cod 0 = doar nume; cod 1 = nume + mărime)."""
     with open("HDD.bin", "rb") as hdd:
         print("Continutul directorului ROOT:")
-        for i in range(64):
-            offset = (512 + i) * 16
+        for i in range(Max_Files):
+            offset = (Nr_UA//8 + i) * 16
             hdd.seek(offset)
             entry = hdd.read(16)
             
@@ -218,67 +234,156 @@ def dir(cod_parametru):
                     size = struct.unpack("<H", entry[11:13])[0]
                     print(f"{name}.{ext} - {size} bytes")
 
-def rename(inital_name, replace_name):
-    """Găsește un fișier și îi suprascrie numele din ROOT cu noul nume specificat."""
+def rename(inital_name_full, replace_name_full):
+    """Redenumeste un fisier existent, tratand multiple edge case-uri (8.3 FAT)."""
+    
+    # 1. WARNING: Noul nume este identic cu cel vechi
+    if inital_name_full == replace_name_full:
+        print(f"WARNING: Fisierul se numeste deja '{replace_name_full}'.")
+        return
+
+    # 2. WARNING: Format invalid (prea multe puncte, ex: file.txt.doc)
+    if replace_name_full.count('.') > 1:
+        print("WARNING: Noul nume contine prea multe puncte (maxim un punct permis)!")
+        return
+
+    # 3. WARNING: Nume de baza gol (ex: .txt)
+    new_parts = replace_name_full.split(".")
+    if len(new_parts[0]) == 0:
+        print("WARNING: Fisierul trebuie sa aiba un nume de baza (nu poate incepe cu punct)!")
+        return
+
+    # 4. WARNING: Depasirea limitei de caractere 8.3
+    if len(new_parts[0]) > 8:
+        print(f"WARNING: Numele '{new_parts[0]}' depaseste limita maxima de 8 caractere!")
+        return
+    if len(new_parts) > 1 and len(new_parts[1]) > 3:
+        print(f"WARNING: Extensia '{new_parts[1]}' depaseste limita maxima de 3 caractere!")
+        return
+
+    # Parsam si formatam numele vechi
+    old_parts = inital_name_full.split(".")
+    old_name = old_parts[0].encode("ascii").ljust(8)[:8]
+    old_ext = (old_parts[1] if len(old_parts) > 1 else "").encode("ascii").ljust(3)[:3]
+
+    # Formatam numele nou (pe care tocmai l-am validat)
+    new_name = new_parts[0].encode("ascii").ljust(8)[:8]
+    new_ext = (new_parts[1] if len(new_parts) > 1 else "").encode("ascii").ljust(3)[:3]
+
     with open("HDD.bin", "r+b") as hdd:
+        # 5. WARNING: Verificam daca noul nume este deja luat
+        for i in range(Max_Files):
+            offset = (Root_Start + i) * 16
+            hdd.seek(offset)
+            entry = hdd.read(16)
+            
+            # Verificam ca intrarea sa nu fie goala (entry[0] != 0)
+            if entry[0] != 0 and entry[0:8] == new_name and entry[8:11] == new_ext:
+                print(f"WARNING: Un fisier cu numele '{replace_name_full}' exista deja pe disc!")
+                return
+
+        # 6. WARNING: Cautam fisierul vechi si il actualizam (daca exista)
         found = False
-        for i in range(64):
-            offset = (512 + i) * 16
+        for i in range(Max_Files):
+            offset = (Root_Start + i) * 16
             hdd.seek(offset)
             entry = hdd.read(16)
 
-            # Căutăm intrarea care se potrivește cu numele inițial
-            if entry[0:8] == inital_name.ljust(8).encode("ascii"):
+            if entry[0] != 0 and entry[0:8] == old_name and entry[8:11] == old_ext:
                 hdd.seek(offset)
-                # Formătăm noul nume și îl scriem peste cel vechi (păstrând extensia și restul metadatelor)
-                new_name_bytes = replace_name.ljust(8).encode("ascii")
-                hdd.write(new_name_bytes)
+                hdd.write(new_name + new_ext)
                 found = True
-                print(f"Fisierul {inital_name} a fost redenumit in {replace_name}.")
+                print(f"Fisierul '{inital_name_full}' a fost redenumit in '{replace_name_full}'.")
                 break
 
         if not found:
-            print(f"WARNING: Fisierul {inital_name} nu exista!")
+            print(f"WARNING: Fisierul '{inital_name_full}' nu a putut fi gasit!")
+def copy_file(source_name):
+    """Copiaza un fisier generand automat un nume nou, protejat impotriva edge case-urilor."""
+    
+    # 1. WARNING: Verificam daca fisierul sursa exista si il citim
+    content_bytes = citire_fisier(source_name)
+    if content_bytes is None:
+        # Functia citire_fisier printeaza deja un warning daca nu il gaseste
+        return
+        
+    marime = len(content_bytes)
 
-def copy_file(source_name, dest_name):
-    """Citește fișierul sursă bloc cu bloc și îi copiază conținutul într-un fișier nou creat."""
-    with open("HDD.bin", "r+b") as hdd:
-        found = False
-        for i in range(64):
-            offset = (512 + i) * 16
+    # 2. WARNING: Verificam daca avem destul spatiu pe disc (FAT)
+    ua_necesare = (marime + UA - 1) // UA
+    if ua_necesare == 0:
+        ua_necesare = 1
+        
+    with open("HDD.bin", "rb") as hdd:
+        # Refolosim functia de gasire pentru a simula alocarea
+        if gasire_ua_libera(hdd, ua_necesare) is None:
+            print(f"WARNING: Nu exista spatiu suficient pe disc ({ua_necesare} UA necesare) pentru a copia fisierul!")
+            return
+
+    # 3. WARNING: Verificam daca directorul ROOT este plin
+    with open("HDD.bin", "rb") as hdd:
+        root_full = True
+        for i in range(Max_Files):
+            offset = (Root_Start + i) * 16
             hdd.seek(offset)
-            entry = hdd.read(16)
-
-            if entry[0:8] == source_name.ljust(8).encode("ascii"):
-                # 1. Extragem metadatele necesare ale sursei
-                size = struct.unpack("<H", entry[11:13])[0]
-                first_ua = struct.unpack("<H", entry[13:15])[0]
-
-                # 2. Reconstituim conținutul fișierului sursă mergând din sector în sector
-                content_bytes = bytearray()
-                current_ua = first_ua
-                
-                while current_ua >= 576:  # Cât timp suntem în zona de date
-                    hdd.seek(current_ua * UA)
-                    chunk = hdd.read(UA)
-                    content_bytes.extend(chunk) # Adăugăm data citită în buffer
-                    
-                    # Ne uităm în FAT după următoarea bucată
-                    hdd.seek(current_ua * 2)
-                    next_ua = struct.unpack("<H", hdd.read(2))[0]
-                    if next_ua == 3:  # EOF
-                        break
-                    current_ua = next_ua
-
-                # 3. Creăm fișierul destinație folosind datele extrase
-                creare_fisier(dest_name, content_bytes[:size], size)
-                found = True
-                print(f"Fisierul {source_name} a fost copiat in {dest_name}.")
+            # Un byte de 0 inseamna ca am gasit un slot liber
+            if hdd.read(1)[0] == 0:
+                root_full = False
                 break
+        
+        if root_full:
+            print("WARNING: Directorul ROOT este plin (maxim 64 fisiere). Nu se pot crea copii!")
+            return
 
-        if not found:
-            print(f"WARNING: Fisierul {source_name} nu exista!")
+    # Separam numele si extensia
+    name_parts = source_name.split(".")
+    orig_name = name_parts[0]
+    ext = name_parts[1] if len(name_parts) > 1 else ""
 
+    copy_number = 1
+    new_file_name_full = ""
+    
+    # 4. Generarea numelui si WARNING pentru limita de copii
+    with open("HDD.bin", "rb") as hdd:
+        # Setam o limita maxima de copii (999) pentru a preveni un infinite loop
+        while copy_number < 1000:
+            suffix = f"({copy_number})"
+            max_name_len = 8 - len(suffix)
+            
+            # Daca sufixul e atat de lung incat nu mai lasa loc pentru numele de baza
+            if max_name_len <= 0:
+                print("WARNING: Numele fisierului nu mai suporta sufixe de copiere!")
+                return
+                
+            new_name = orig_name[:max_name_len] + suffix
+            new_name_bytes = new_name.encode("ascii").ljust(8)[:8]
+            ext_bytes = ext.encode("ascii").ljust(3)[:3]
+            
+            exists = False
+            for i in range(Max_Files):
+                offset = (Root_Start + i) * 16
+                hdd.seek(offset)
+                entry = hdd.read(16)
+                
+                # entry[0] != 0 asigura ca nu comparam cu intrari goale
+                if entry[0] != 0 and entry[0:8] == new_name_bytes and entry[8:11] == ext_bytes:
+                    exists = True
+                    break
+                    
+            if not exists:
+                new_file_name_full = f"{new_name}.{ext}" if ext else new_name
+                break
+                
+            copy_number += 1
+        else:
+            # Daca bucla while se termina fara break (am ajuns la 1000)
+            print(f"WARNING: S-a atins limita maxima de copii (999) pentru fisierul '{orig_name}'.")
+            return
+
+    # 5. Totul este validat. Delegam crearea!
+    # (Adaugam si argumentul 'marime' deoarece am modificat creare_fisier mai devreme)
+    if creare_fisier(new_file_name_full, content_bytes, marime):
+        print(f"Fisierul '{source_name}' a fost copiat ca '{new_file_name_full}'.")
 def marcheaza_ua_defect(ua_index):
     """Marchează o unitate de alocare (sector) ca fiind DEFECTĂ în FAT."""
     # Protecție pentru a nu corupe sistemul (FAT + ROOT ocupă primele Root_Start + Max_Files unități)
@@ -292,6 +397,113 @@ def marcheaza_ua_defect(ua_index):
         # Scriem codul de eroare / BAD SECTOR (4)
         hdd_file.write(struct.pack("<H", 4)) 
         print(f"Unitatea de alocare {ua_index} a fost marcata ca DEFECTA.")
+
+def citire_fisier(file_name_full):
+    """Citește conținutul unui fișier specificat și îl returnează ca bytes."""
+    name_parts = file_name_full.split(".")
+    name = name_parts[0].ljust(8)[:8].encode("ascii")
+    ext = (name_parts[1] if len(name_parts) > 1 else "").ljust(3)[:3].encode("ascii")
+
+    with open("HDD.bin", "rb") as hdd:
+        for i in range(64):
+            offset = (Root_Start + i) * 16
+            hdd.seek(offset)
+            entry = hdd.read(16)
+
+            if entry[0:8] == name and entry[8:11] == ext:
+                size = struct.unpack("<H", entry[11:13])[0]
+                first_ua = struct.unpack("<H", entry[13:15])[0]
+
+                content_bytes = bytearray()
+                current_ua = first_ua
+                
+                while current_ua >= 576:
+                    hdd.seek(current_ua * UA)
+                    chunk = hdd.read(UA)
+                    content_bytes.extend(chunk)
+                    
+                    hdd.seek(current_ua * 2)
+                    next_ua = struct.unpack("<H", hdd.read(2))[0]
+                    if next_ua == 3:
+                        break
+                    current_ua = next_ua
+
+                return content_bytes[:size]
+
+    print(f"WARNING: Fisierul {file_name_full} nu exista!")
+    return None
+
+def citire_sector(ua_index):
+    """Citește conținutul unui sector specificat (Unitate de Alocare) și îl returnează ca bytes."""
+    with open("HDD.bin", "rb") as hdd:
+        hdd.seek(ua_index * UA)
+        return hdd.read(UA)
+
+def disk_map(start_ua=576, num_ua=64):
+    """
+    Displays a visual grid of the disk sectors.
+    start_ua = 576 skips the SYSTEM and ROOT sectors and starts at the data area.
+    num_ua = 64 shows the first 64 blocks of the data area.
+    """
+    # 1. Find out which file owns which UA
+    ua_ownership = {}
+    with open("HDD.bin", "rb") as hdd:
+        # Loop through the ROOT directory
+        for i in range(Max_Files):
+            offset = (Root_Start + i) * 16
+            hdd.seek(offset)
+            entry = hdd.read(16)
+            
+            # If the slot is not empty
+            if entry[0] != 0:
+                name = entry[0:8].rstrip(b"\x00").rstrip(b" ").decode("ascii")
+                
+                # Get the first UA for this file
+                first_ua = struct.unpack("<H", entry[13:15])[0]
+                
+                # Trace the FAT chain and claim ownership of the blocks
+                current_ua = first_ua
+                while current_ua >= 576:
+                    ua_ownership[current_ua] = name
+                    
+                    hdd.seek(current_ua * 2)
+                    next_ua = struct.unpack("<H", hdd.read(2))[0]
+                    if next_ua == 3:  # EOF
+                        break
+                    current_ua = next_ua
+
+    # 2. Draw the visual map
+    print(f"\n--- DISK MAP (Data Sectors {start_ua} to {start_ua + num_ua - 1}) ---")
+    row_str = ""
+    for i in range(num_ua):
+        ua = start_ua + i
+        
+        # Check if a file owns this block
+        if ua in ua_ownership:
+            # Format the name to exactly 4 characters to keep the grid perfectly aligned
+            label = ua_ownership[ua][:4].center(4)
+            row_str += f"[{label}] "
+        else:
+            # Check the FAT to see what's happening with this block
+            with open("HDD.bin", "rb") as hdd:
+                hdd.seek(ua * 2)
+                fat_val = struct.unpack("<H", hdd.read(2))[0]
+            
+            if fat_val == 0:
+                row_str += "[ -- ] "   # Free space
+            elif fat_val == 4:
+                row_str += "[BAD ] "   # Bad sector
+            else:
+                row_str += "[ ERR] "   # Orphaned/Corrupted
+                
+        # Print a new line every 8 blocks (8 columns)
+        if (i + 1) % 8 == 0:
+            print(row_str)
+            row_str = ""
+            
+    if row_str:
+        print(row_str)
+    print("-" * 60 + "\n")
 
 # --- HANDLERE PENTRU GENERAREA DE FIȘIERE DUMMY ---
 
@@ -337,14 +549,26 @@ def bucla_principla():
         
         if not content: # Previne crash dacă utilizatorul dă doar Enter
             continue
-            
         if content[0] == "create":
-            if content[3] == "-ALFA":
-                creeare_fisier_alfa(content[1], int(content[2]))
-            elif content[3] == "-NUM":
-                creeare_fisier_num(content[1], int(content[2]))
-            elif content[3] == "-HEXA":
-                creeare_fisier_hexa(content[1], int(content[2]))
+            if len(content) < 3:
+                print("Sintaxa invalida. Foloseste: create <nume> <marime> [optiuni]")
+                continue
+            nume_fisier = content[1]
+            marime_fisier = int(content[2])
+            if len(content) == 4 and content[3] in ["-ALFA", "-NUM", "-HEXA"]:
+                if content[3] == "-ALFA":
+                    creeare_fisier_alfa(nume_fisier, marime_fisier)
+                elif content[3] == "-NUM":
+                    creeare_fisier_num(nume_fisier, marime_fisier)
+                elif content[3] == "-HEXA":
+                    creeare_fisier_hexa(nume_fisier, marime_fisier)
+            elif len(content) >= 4 and content[3] == "-text":
+                text_string = " ".join(content[4:])
+                if creare_fisier(nume_fisier, text_string.encode("ascii"), marime_fisier):
+                    print(f"Fisierul {nume_fisier} a fost creat.")
+            elif len(content) == 3:
+                if creare_fisier(nume_fisier, b"", marime_fisier):
+                    print(f"Fisierul gol {nume_fisier} ({marime_fisier} bytes) a fost alocat.")
         elif content[0] == "delete":
             delete_file(content[1])
         elif content[0] == "dir":
@@ -355,9 +579,49 @@ def bucla_principla():
         elif content[0] == "rename":
             rename(content[1], content[2])
         elif content[0] == "copy":
-            copy_file(content[1], content[2])
+            if len(content) == 2:
+                copy_file(content[1])
+            else:
+                print("Sintaxa invalida. Foloseste: copy <source_name>")
         elif content[0] == "badsector":
             marcheaza_ua_defect(int(content[1]))
+        elif content[0] == "read":
+            data = citire_fisier(content[1])
+            if data is not None:
+                # Folosim errors='replace' pentru a nu crăpa dacă dăm de byți ciudați
+                print(f"Continutul fisierului {content[1]}: {data.decode('ascii', errors='replace')}")
+        elif content[0] == "readsector":
+            data = citire_sector(int(content[1]))
+            if data is not None:
+                # Transformăm octetii într-un șir hexazecimal (ex: 61 62 63 00 00)
+                hex_data = " ".join([f"{b:02X}" for b in data])
+                
+                # Creăm o reprezentare ASCII sigură (înlocuim byții neprintabili cu '.')
+                ascii_data = "".join([chr(b) if 32 <= b <= 126 else "." for b in data])
+                
+                print(f"--- SECTOR {content[1]} ---")
+                print(f"HEX   : {hex_data}")
+                print(f"ASCII : {ascii_data}")
+        elif content[0] == "map":
+            disk_map()
+        elif content[0] == "clear":
+            # \033[H moves the cursor to the top left
+            # \033[J clears everything from the cursor down
+            print("\033[H\033[J", end="")
+        elif content[0] == "help":
+            print("Available commands:"
+            "\n- create <file_name> <size> [-ALFA/-NUM/-HEXA/-text <continut>]"
+            "\n- delete <file_name>"
+            "\n- dir [-a]"
+            "\n- rename <initial_name> <replace_name>"
+            "\n- copy <source_name>"
+            "\n- badsector <ua_index>"
+            "\n- read <file_name>"
+            "\n- readsector <ua_index>"
+            "\n- map"
+            "\n- clear"
+            "\n- help"
+            "\n- exit")
         elif content[0] == "exit":
             print("Exiting...")
             break
