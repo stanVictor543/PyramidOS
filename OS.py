@@ -1,12 +1,11 @@
 import struct
 import string
 
-# --- PARAMETRII SISTEMULUI DE FIȘIERE ---
-# Aceștia definesc arhitectura discului virtual. Se pot modifica pentru a scala discul.
+
 UA = 16              # Dimensiunea unei Unități de Alocare (sector) în byți
 Nr_UA = 4096         # Numărul total de Unități de Alocare de pe disc
 Max_Files = 64       # Numărul maxim de fișiere ce pot fi stocate în directorul Rădăcină (ROOT)
-Root_Start = Nr_UA // 8  # Indexul de start pentru zona directorului ROOT (512 în acest caz)
+Root_Start = Nr_UA // 8 + Max_Files  # Indexul de start pentru zona directorului ROOT (512 în acest caz)
 
 # --- INIȚIALIZARE DISC ---
 def HDD_init(file_name, size, max_Files):
@@ -42,7 +41,7 @@ def HDD_init(file_name, size, max_Files):
         HDD.write(binary_fat)
 
 # Inițializăm un disc de 64KB (4096 UA * 16 byți) care suportă maxim 64 de fișiere
-HDD_init("HDD.bin", 65536, 64)
+HDD_init("HDD.bin", 65536, Max_Files)
 print("File 'HDD.bin' has been initialized and filled.")
 
 # --- FUNCȚII DE UTILITATE ---
@@ -86,7 +85,7 @@ def scriere_root(hdd_file, name, ext, size, first_ua):
             # .ljust() asigură că numele/extensia au lungimea fixă cerută adăugând spații
             binary_entry = struct.pack(
                 "<8s3sHHB",
-                name.encode("ascii")[:8].ljust(8),
+                name.encode("ascii").ljust(8)[:8],
                 ext.encode("ascii")[:3].ljust(3),
                 size,
                 first_ua,
@@ -177,10 +176,10 @@ def delete_file(file_name_full):
         first_ua = -1
 
         # Căutăm fișierul scanând tot directorul ROOT
-        for i in range(64):
-            offset = (512 + i) * 16 # Locația fizică: Offset ROOT + i * Mărime Intrare
+        for i in range(Max_Files):
+            offset = (Nr_UA//8 + i) * UA # Locația fizică: Offset ROOT + i * Mărime Intrare
             hdd.seek(offset)
-            entry = hdd.read(16)
+            entry = hdd.read(UA)
 
             # Dacă numele și extensia se potrivesc...
             if entry[0:8] == name and entry[8:11] == ext:
@@ -235,7 +234,7 @@ def dir(cod_parametru):
                     print(f"{name}.{ext} - {size} bytes")
 
 def rename(inital_name_full, replace_name_full):
-    """Redenumeste un fisier existent, tratand multiple edge case-uri (8.3 FAT)."""
+    """Redenumeste un fisier existent"""
     
     # 1. WARNING: Noul nume este identic cu cel vechi
     if inital_name_full == replace_name_full:
@@ -244,7 +243,7 @@ def rename(inital_name_full, replace_name_full):
 
     # 2. WARNING: Format invalid (prea multe puncte, ex: file.txt.doc)
     if replace_name_full.count('.') > 1:
-        print("WARNING: Noul nume contine prea multe puncte (maxim un punct permis)!")
+        print("WARNING: Noul nume contine prea multe extensii (maxim o extensie permisa)!")
         return
 
     # 3. WARNING: Nume de baza gol (ex: .txt)
@@ -253,7 +252,7 @@ def rename(inital_name_full, replace_name_full):
         print("WARNING: Fisierul trebuie sa aiba un nume de baza (nu poate incepe cu punct)!")
         return
 
-    # 4. WARNING: Depasirea limitei de caractere 8.3
+    # 4. WARNING: Depasirea limitei de caractere 
     if len(new_parts[0]) > 8:
         print(f"WARNING: Numele '{new_parts[0]}' depaseste limita maxima de 8 caractere!")
         return
@@ -266,7 +265,7 @@ def rename(inital_name_full, replace_name_full):
     old_name = old_parts[0].encode("ascii").ljust(8)[:8]
     old_ext = (old_parts[1] if len(old_parts) > 1 else "").encode("ascii").ljust(3)[:3]
 
-    # Formatam numele nou (pe care tocmai l-am validat)
+    # Formatam numele nou 
     new_name = new_parts[0].encode("ascii").ljust(8)[:8]
     new_ext = (new_parts[1] if len(new_parts) > 1 else "").encode("ascii").ljust(3)[:3]
 
@@ -282,7 +281,7 @@ def rename(inital_name_full, replace_name_full):
                 print(f"WARNING: Un fisier cu numele '{replace_name_full}' exista deja pe disc!")
                 return
 
-        # 6. WARNING: Cautam fisierul vechi si il actualizam (daca exista)
+       # Cautam fisierul vechi si il actualizam (daca exista)
         found = False
         for i in range(Max_Files):
             offset = (Root_Start + i) * 16
@@ -380,8 +379,7 @@ def copy_file(source_name):
             print(f"WARNING: S-a atins limita maxima de copii (999) pentru fisierul '{orig_name}'.")
             return
 
-    # 5. Totul este validat. Delegam crearea!
-    # (Adaugam si argumentul 'marime' deoarece am modificat creare_fisier mai devreme)
+    # 5. Totul este validat. 
     if creare_fisier(new_file_name_full, content_bytes, marime):
         print(f"Fisierul '{source_name}' a fost copiat ca '{new_file_name_full}'.")
 def marcheaza_ua_defect(ua_index):
@@ -405,10 +403,10 @@ def citire_fisier(file_name_full):
     ext = (name_parts[1] if len(name_parts) > 1 else "").ljust(3)[:3].encode("ascii")
 
     with open("HDD.bin", "rb") as hdd:
-        for i in range(64):
+        for i in range(Max_Files):
             offset = (Root_Start + i) * 16
             hdd.seek(offset)
-            entry = hdd.read(16)
+            entry = hdd.read(UA)
 
             if entry[0:8] == name and entry[8:11] == ext:
                 size = struct.unpack("<H", entry[11:13])[0]
@@ -441,70 +439,128 @@ def citire_sector(ua_index):
 
 def disk_map(start_ua=576, num_ua=64):
     """
-    Displays a visual grid of the disk sectors.
-    start_ua = 576 skips the SYSTEM and ROOT sectors and starts at the data area.
-    num_ua = 64 shows the first 64 blocks of the data area.
+    Afișează o hartă/grilă vizuală a sectoarelor de pe disc.
+    start_ua = 576: sare peste sectoarele de SYSTEM și ROOT și începe direct cu zona de date.
+    num_ua = 64: arată primele 64 de blocuri (unități de alocare) din zona de date.
     """
-    # 1. Find out which file owns which UA
+    # Dicționar pentru maparea UA (Unității de Alocare) -> Numele fișierului,
+    # folosit pentru a ști ce fișier ocupă fiecare bloc de pe disc.
     ua_ownership = {}
+    
+    # Deschidem fișierul binar care simulează HDD-ul în modul de citire binară ("rb")
     with open("HDD.bin", "rb") as hdd:
-        # Loop through the ROOT directory
+        
+        # Parcurgem tabela de directoare (Root Directory) pentru numărul maxim de fișiere
+        for i in range(Max_Files):
+            # Calculăm offset-ul (poziția în byteți) fiecărei intrări; presupunând că o intrare are 16 bytes
+            offset = (Root_Start + i) * 16
+            hdd.seek(offset)
+            entry = hdd.read(16) # Citim cei 16 bytes ai intrării curente
+            
+            # Verificăm dacă intrarea este validă/folosită (primul byte este diferit de 0)
+            if entry[0] != 0:
+                # Extragem și decodăm numele fișierului (primii 8 bytes), 
+                # eliminând caracterele nule ("\x00") și spațiile inutile
+                name = entry[0:8].rstrip(b"\x00").rstrip(b" ").decode("ascii")
+                
+                # Extragem prima Unitate de Alocare (UA) a fișierului din bytes-urile 13 și 14.
+                # '<H' indică formatul Little-Endian, unsigned short (2 bytes).
+                first_ua = struct.unpack("<H", entry[13:15])[0]
+                
+                current_ua = first_ua
+                
+                # Parcurgem lanțul de unități de alocare (FAT) pentru acest fișier
+                while current_ua >= 576:
+                    # Asociem UA curentă cu numele fișierului găsit
+                    ua_ownership[current_ua] = name
+                    
+                    # Căutăm următoarea UA în tabela FAT (fiecare intrare are 2 bytes, deci index * 2)
+                    hdd.seek(current_ua * 2)
+                    next_ua = struct.unpack("<H", hdd.read(2))[0]
+                    
+                    # Verificăm dacă am ajuns la sfârșitul fișierului (End Of File, marcat prin valoarea 3)
+                    if next_ua == 3:  # EOF
+                        break
+                        
+                    # Trecem la următoarea UA din lanț
+                    current_ua = next_ua
+
+    # Afișăm antetul hărții discului
+    print(f"\n--- HARTA DISC (Sectoare de Date de la {start_ua} la {start_ua + num_ua - 1}) ---")
+    row_str = ""
+    
+    # Parcurgem numărul de blocuri cerut pentru afișare
+    for i in range(num_ua):
+        ua = start_ua + i
+        
+        # Verificăm dacă blocul curent aparține unui fișier (găsit în pașii anteriori)
+        if ua in ua_ownership:
+            # Formatăm numele la exact 4 caractere și îl centrăm 
+            # pentru a menține coloanele grilei aliniate perfect
+            label = ua_ownership[ua][:4].center(4)
+            row_str += f"[{label}] "
+        else:
+            # Dacă blocul nu aparține unui fișier, verificăm direct tabela FAT pentru a-i afla starea
+            with open("HDD.bin", "rb") as hdd:
+                hdd.seek(ua * 2)
+                fat_val = struct.unpack("<H", hdd.read(2))[0]
+            
+            # Interpretăm valoarea din FAT pentru a determina starea sectorului
+            if fat_val == 0:
+                row_str += "[ -- ] "   # Spațiu liber (nealocat)
+            elif fat_val == 4:
+                row_str += "[BAD ] "   # Sector defect (Bad sector)
+            else:
+                row_str += "[ ERR] "   # Sector orfan/Corupt (apare ca alocat în FAT, dar nu are niciun fișier asociat)
+                
+        # Trecem pe un rând nou după fiecare 8 blocuri (creăm o grilă cu 8 coloane)
+        if (i + 1) % 8 == 0:
+            print(row_str)
+            row_str = ""
+            
+    # Tipărim rândul rămas în caz că numărul total de blocuri (num_ua) nu este multiplu de 8
+    if row_str:
+        print(row_str)
+        
+    # Printăm o linie de delimitare la final
+    print("-" * 60 + "\n")
+
+def inspect_system():
+    """Funcție de inspecție pentru FAT și ROOT."""
+    with open("HDD.bin", "rb") as hdd:
+        print("\n=== INSPECTIE FAT (Primele 10 intrari de date) ===")
+        # Citim de la începutul zonei de date (UA 576)
+        # Fiecare intrare FAT are 2 byți
+        hdd.seek(576 * 2) 
+        for i in range(576, 586):
+            val = struct.unpack("<H", hdd.read(2))[0]
+            if val == 0:
+                print(f"UA {i}: [ 0 ] (Liber)")
+            elif val == 3:
+                print(f"UA {i}: [ 3 ] (EOF - End of File)")
+            elif val == 4:
+                print(f"UA {i}: [ 4 ] (Defect)")
+            else:
+                print(f"UA {i}: Points to -> {val}")
+
+        print("\n=== INSPECTIE ROOT (Sloturi Ocupate) ===")
         for i in range(Max_Files):
             offset = (Root_Start + i) * 16
             hdd.seek(offset)
             entry = hdd.read(16)
             
-            # If the slot is not empty
+            # Verificăm dacă slotul nu este gol
             if entry[0] != 0:
-                name = entry[0:8].rstrip(b"\x00").rstrip(b" ").decode("ascii")
+                # Despachetăm fix cum ai împachetat în scriere_root
+                name, ext, size, first_ua, extra = struct.unpack("<8s3sHHB", entry)
                 
-                # Get the first UA for this file
-                first_ua = struct.unpack("<H", entry[13:15])[0]
+                # Curățăm caracterele goale
+                clean_name = name.rstrip(b"\x00").rstrip(b" ").decode("ascii")
+                clean_ext = ext.rstrip(b"\x00").rstrip(b" ").decode("ascii")
                 
-                # Trace the FAT chain and claim ownership of the blocks
-                current_ua = first_ua
-                while current_ua >= 576:
-                    ua_ownership[current_ua] = name
-                    
-                    hdd.seek(current_ua * 2)
-                    next_ua = struct.unpack("<H", hdd.read(2))[0]
-                    if next_ua == 3:  # EOF
-                        break
-                    current_ua = next_ua
-
-    # 2. Draw the visual map
-    print(f"\n--- DISK MAP (Data Sectors {start_ua} to {start_ua + num_ua - 1}) ---")
-    row_str = ""
-    for i in range(num_ua):
-        ua = start_ua + i
-        
-        # Check if a file owns this block
-        if ua in ua_ownership:
-            # Format the name to exactly 4 characters to keep the grid perfectly aligned
-            label = ua_ownership[ua][:4].center(4)
-            row_str += f"[{label}] "
-        else:
-            # Check the FAT to see what's happening with this block
-            with open("HDD.bin", "rb") as hdd:
-                hdd.seek(ua * 2)
-                fat_val = struct.unpack("<H", hdd.read(2))[0]
-            
-            if fat_val == 0:
-                row_str += "[ -- ] "   # Free space
-            elif fat_val == 4:
-                row_str += "[BAD ] "   # Bad sector
-            else:
-                row_str += "[ ERR] "   # Orphaned/Corrupted
-                
-        # Print a new line every 8 blocks (8 columns)
-        if (i + 1) % 8 == 0:
-            print(row_str)
-            row_str = ""
-            
-    if row_str:
-        print(row_str)
-    print("-" * 60 + "\n")
-
+                print(f"Slot {i:02d} | RAW BINARY: {entry.hex()}")
+                print(f"        | DECODED: Nume: '{clean_name}.{clean_ext}' | Size: {size}b | First UA: {first_ua}")
+    print("==================================================\n")
 # --- HANDLERE PENTRU GENERAREA DE FIȘIERE DUMMY ---
 
 def creeare_fisier_alfa(file_name, marime):
@@ -605,8 +661,7 @@ def bucla_principla():
         elif content[0] == "map":
             disk_map()
         elif content[0] == "clear":
-            # \033[H moves the cursor to the top left
-            # \033[J clears everything from the cursor down
+            
             print("\033[H\033[J", end="")
         elif content[0] == "help":
             print("Available commands:"
@@ -622,6 +677,7 @@ def bucla_principla():
             "\n- clear"
             "\n- help"
             "\n- exit")
+        elif content[0] == "inspect": inspect_system()     
         elif content[0] == "exit":
             print("Exiting...")
             break
